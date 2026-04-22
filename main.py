@@ -1,120 +1,252 @@
-import asyncio
 import os
-from aiogram import Bot, Dispatcher, types, F
+import asyncio
+import random
+from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from aiogram.fsm.state import State, StatesGroup
-from aiogram.fsm.context import FSMContext
+from aiohttp import web
 
-from fastapi import FastAPI
-import uvicorn
+# =====================
+# ENV
+# =====================
+BOT_TOKEN = os.getenv("8401348680:AAFIP8gecpolJEGzBJWCAzDZrYQRoJRFVXQ")
+ADMIN_ID = int(os.getenv("8223476380"))
+PORT = int(os.getenv("PORT", 10000))
 
-TOKEN = "8227196818:AAFewQP3eKMtghRC7qSojVHhQz2jBKtgmwU"
-
-bot = Bot(token=TOKEN)
+bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
-app = FastAPI()
 
-# STATES
-class Form(StatesGroup):
-    user = State()
-    channel = State()
-    group = State()
+# =====================
+# GAME STATE
+# =====================
+games = {}
 
-# BUTTONS
-keyboard = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="👤 Foydalanuvchi IDsi", callback_data="user")],
-    [InlineKeyboardButton(text="📢 Kanal IDsi", callback_data="channel")],
-    [InlineKeyboardButton(text="👥 Guruh IDsi", callback_data="group")]
-])
 
-# START
-@dp.message(Command("start"))
-async def start(message: types.Message):
-    await message.answer("🔎 Kerakli bo‘limni tanlang:", reply_markup=keyboard)
+def get_game(chat_id):
+    if chat_id not in games:
+        games[chat_id] = {
+            "started": False,
+            "players": {},   # uid -> data
+            "money": {},
+            "gold": {},
+        }
+    return games[chat_id]
 
-# USER
-@dp.callback_query(F.data == "user")
-async def user_btn(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.answer(
-        "📌 Foydalanuvchi ID olish shartlari:\n\n"
-        "1. Foydalanuvchi botga yozgan bo‘lishi kerak\n"
-        "2. Username @ bilan bo‘lishi kerak\n\n"
-        "⬇️ Username kiriting:"
-    )
-    await state.set_state(Form.user)
 
-# CHANNEL
-@dp.callback_query(F.data == "channel")
-async def channel_btn(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.answer(
-        "📌 Kanal ID olish shartlari:\n\n"
-        "1. Bot kanalga admin bo‘lishi kerak\n"
-        "2. Kanal public bo‘lishi kerak\n\n"
-        "⬇️ Kanal username kiriting:"
-    )
-    await state.set_state(Form.channel)
+def is_in_game(game, uid):
+    return uid in game["players"]
 
-# GROUP
-@dp.callback_query(F.data == "group")
-async def group_btn(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.answer(
-        "📌 Guruh ID olish shartlari:\n\n"
-        "1. Bot guruhda bo‘lishi kerak\n"
-        "2. Guruh public bo‘lishi kerak\n\n"
-        "⬇️ Guruh username kiriting:"
-    )
-    await state.set_state(Form.group)
 
-# UNIVERSAL FUNCTION
-async def get_chat_id(message: types.Message, state: FSMContext):
-    username = message.text.strip()
+def is_alive(game, uid):
+    return game["players"].get(uid, {}).get("alive", False)
 
-    if not username.startswith("@"):
-        await message.answer("❗ Username @ bilan boshlanishi kerak")
-        return
+
+def only_active(func):
+    async def wrapper(message: types.Message, *args, **kwargs):
+        game = get_game(message.chat.id)
+        uid = message.from_user.id
+
+        if not is_in_game(game, uid):
+            return await message.answer("❌ Siz o‘yinda emassiz")
+
+        if game["started"] and not is_alive(game, uid):
+            return await message.answer("💀 Siz o‘lgansiz")
+
+        return await func(message, *args, **kwargs)
+
+    return wrapper
+
+
+# =====================
+# WEB SERVER (RENDER PORT FIX)
+# =====================
+async def handle(request):
+    return web.Response(text="Mafia bot is running ✅")
+
+
+async def start_web():
+    app = web.Application()
+    app.router.add_get("/", handle)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+
+# =====================
+# JOIN GAME
+# /game
+# =====================
+@dp.message(Command("game"))
+async def join(message: types.Message):
+    game = get_game(message.chat.id)
+    uid = message.from_user.id
+
+    if game["started"]:
+        return await message.answer("❌ O‘yin allaqachon boshlangan")
+
+    if uid not in game["players"]:
+        game["players"][uid] = {
+            "name": message.from_user.full_name,
+            "alive": True,
+            "afk": 0,
+            "role": None
+        }
+
+    game["money"].setdefault(uid, 0)
+    game["gold"].setdefault(uid, 0)
+
+    await message.answer("✅ O‘yinga qo‘shildingiz")
+
+
+# =====================
+# EXIT
+# =====================
+@dp.message(Command("exit"))
+async def exit_game(message: types.Message):
+    game = get_game(message.chat.id)
+    uid = message.from_user.id
+
+    game["players"].pop(uid, None)
+
+    await message.answer("🚪 Siz chiqdingiz")
+
+
+# =====================
+# START GAME (ADMIN ONLY)
+# =====================
+@dp.message(Command("startgame"))
+async def start_game(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        return await message.answer("❌ Faqat admin")
+
+    game = get_game(message.chat.id)
+
+    if len(game["players"]) < 4:
+        return await message.answer("❌ Kamida 4 o‘yinchi kerak")
+
+    game["started"] = True
+
+    roles = ["Mafia", "Doctor", "Commissar", "Don"]
+    roles += ["Citizen"] * max(0, len(game["players"]) - 4)
+
+    random.shuffle(roles)
+
+    for i, uid in enumerate(game["players"]):
+        game["players"][uid]["role"] = roles[i]
+        await bot.send_message(uid, f"🎭 Rol: {roles[i]}")
+
+    await message.answer("🎮 O‘yin boshlandi!")
+
+
+# =====================
+# MONEY TRANSFER (ONLY ACTIVE PLAYERS)
+# =====================
+@dp.message(Command("money"))
+@only_active
+async def money(message: types.Message):
+    if not message.reply_to_message:
+        return await message.answer("❌ Reply qiling")
 
     try:
-        chat = await bot.get_chat(username)
+        amount = int(message.text.split()[1])
+    except:
+        return await message.answer("❌ /money 100")
 
-        await message.answer(
-            f"✅ Topildi!\n\n"
-            f"📛 Username: {chat.username}\n"
-            f"🆔 ID: {chat.id}\n"
-            f"📌 Turi: {chat.type}"
-        )
+    game = get_game(message.chat.id)
 
-    except Exception:
-        await message.answer(
-            "❌ Bunday username mavjud emas yoki bot kira olmaydi.\nQaytadan urinib ko‘ring."
-        )
+    sender = message.from_user.id
+    receiver = message.reply_to_message.from_user.id
 
-    await state.clear()
+    if game["money"].get(sender, 0) < amount:
+        return await message.answer("❌ Yetarli pul yo‘q")
 
-# HANDLERS
-@dp.message(Form.user)
-async def user_handler(message: types.Message, state: FSMContext):
-    await get_chat_id(message, state)
+    game["money"][sender] -= amount
+    game["money"][receiver] += amount
 
-@dp.message(Form.channel)
-async def channel_handler(message: types.Message, state: FSMContext):
-    await get_chat_id(message, state)
+    await message.answer("💶 O‘tkazildi")
 
-@dp.message(Form.group)
-async def group_handler(message: types.Message, state: FSMContext):
-    await get_chat_id(message, state)
 
-# FASTAPI ROUTE
-@app.get("/")
-def home():
-    return {"status": "Bot ishlayapti"}
+# =====================
+# GOLD TRANSFER (ONLY ACTIVE PLAYERS)
+# =====================
+@dp.message(Command("gold"))
+@only_active
+async def gold(message: types.Message):
+    if not message.reply_to_message:
+        return await message.answer("❌ Reply qiling")
 
-# STARTUP
-@app.on_event("startup")
-async def on_startup():
-    asyncio.create_task(dp.start_polling(bot))
+    try:
+        amount = int(message.text.split()[1])
+    except:
+        return await message.answer("❌ /gold 50")
 
+    game = get_game(message.chat.id)
+
+    sender = message.from_user.id
+    receiver = message.reply_to_message.from_user.id
+
+    if game["gold"].get(sender, 0) < amount:
+        return await message.answer("❌ Olmos yetarli emas")
+
+    game["gold"][sender] -= amount
+    game["gold"][receiver] += amount
+
+    await message.answer("💎 O‘tkazildi")
+
+
+# =====================
+# PROFILE
+# =====================
+@dp.message(Command("profile"))
+async def profile(message: types.Message):
+    game = get_game(message.chat.id)
+    uid = message.from_user.id
+
+    user = game["players"].get(uid)
+    if not user:
+        return await message.answer("❌ Siz o‘yinda emassiz")
+
+    text = f"""
+👤 {user['name']}
+
+💶 Pullar: {game['money'].get(uid, 0)}
+💎 Olmos: {game['gold'].get(uid, 0)}
+
+🎭 Rol: {user.get('role')}
+"""
+    await message.answer(text)
+
+
+# =====================
+# AFK SYSTEM (4 STRIKE EXIT)
+# =====================
+async def afk_system():
+    while True:
+        for game in games.values():
+            for uid, p in game["players"].items():
+                if not p["alive"]:
+                    continue
+
+                p["afk"] += 1
+
+                if p["afk"] >= 4:
+                    p["alive"] = False
+                    game["players"].pop(uid, None)
+
+        await asyncio.sleep(60)
+
+
+# =====================
 # MAIN
+# =====================
+async def main():
+    asyncio.create_task(start_web())   # PORT SERVER
+    asyncio.create_task(afk_system())  # AFK LOOP
+
+    await dp.start_polling(bot)
+
+
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    asyncio.run(main())
