@@ -8,8 +8,8 @@ from aiohttp import web
 # =====================
 # ENV
 # =====================
-BOT_TOKEN = os.getenv("8401348680:AAFIP8gecpolJEGzBJWCAzDZrYQRoJRFVXQ")
-ADMIN_ID = int(os.getenv("8223476380", "0"))
+BOT_TOKEN = "8401348680:AAFIP8gecpolJEGzBJWCAzDZrYQRoJRFVXQ"
+ADMIN_ID = 8223476380
 PORT = int(os.getenv("PORT", 10000))
 
 bot = Bot(token=BOT_TOKEN)
